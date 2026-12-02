@@ -142,6 +142,19 @@ static void handle_enroll(local_session_t *s, const char *line, int len){
     const int suffix_len = (int)sizeof(REPLACE_SUFFIX) - 1;
     if(len > suffix_len && memcmp(line + len - suffix_len, REPLACE_SUFFIX, suffix_len) == 0) len -= suffix_len;
 
+    /* ",claim": the account asks for the owner role. Granted only while the
+     * ownership window is open (the future "Set ownership" step) and the
+     * device has no owner; otherwise it pairs as a user like any ENROLL.
+     * Unambiguous for the same reason: a 5-character base64 field is never
+     * valid. */
+    static const char CLAIM_SUFFIX[] = ",claim";
+    const int claim_len = (int)sizeof(CLAIM_SUFFIX) - 1;
+    bool claim = false;
+    if(len > claim_len && memcmp(line + len - claim_len, CLAIM_SUFFIX, claim_len) == 0){
+        len -= claim_len;
+        claim = true;
+    }
+
     int nfields = count_fields(line, len, ENROLL_PREFIX);
     if((nfields != 2 && nfields != 3) ||
        !decode_fields(line, len, ENROLL_PREFIX, bufs, sizes, lens, nfields) ||
@@ -164,7 +177,8 @@ static void handle_enroll(local_session_t *s, const char *line, int len){
     esp_fill_random(k_account, sizeof(k_account));
 
     paired_role_t role;
-    int index = paired_list_add(user_sub, email, k_account, now_unix(), &role);
+    bool claimed = false;
+    int index = paired_list_add(user_sub, email, k_account, now_unix(), claim, &role, &claimed);
     if(index < 0){
         memset(k_account, 0, sizeof(k_account));
         send_err(s->sock, "FULL");
@@ -183,6 +197,9 @@ static void handle_enroll(local_session_t *s, const char *line, int len){
 
     security_send_line(s->sock, reply);
     pairing_events_push("paired", user_sub, role == PAIRED_ROLE_OWNER ? "owner" : "user");
+    /* A granted claim also tells the backend to make this account the cloud
+     * owner (a separate event, so plain pairing never changes ownership). */
+    if(claimed) pairing_events_push("owner", user_sub, "owner");
     CY_LOGI(TCP_SERVER_DB, "local_auth: sock %d enrolled %s (%s) as %s", s->sock, user_sub, email,
             role == PAIRED_ROLE_OWNER ? "owner" : "user");
 }

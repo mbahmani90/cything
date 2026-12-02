@@ -20,12 +20,19 @@
  * A v1 blob is a different layout/version and is discarded on load (re-pair). */
 #define BLOB_VERSION  3
 
+/* owner_sub once the owner has unpaired itself: the device stays without an
+ * owner until a factory reset (paired_list_clear). Not a valid account sub
+ * (those are UUIDs), and role_for_locked() never matches it, so no account
+ * — not even one that asserts this string as its sub — becomes owner. */
+#define OWNER_RELEASED  "-"
+
 typedef struct {
     uint8_t  version;
     uint8_t  count;
     uint8_t  reserved[2];
     /* The owning account: any entry whose user_sub equals this is OWNER.
-     * Set to the first phone to pair (bootstrap); empty when the list is. */
+     * Set to the first phone to pair (bootstrap); OWNER_RELEASED after the
+     * owner unpaired itself; empty again only after a factory reset. */
     char     owner_sub[PAIRED_SUB_MAX + 1];
     paired_entry_t entries[PAIRED_LIST_MAX];
 } paired_blob_t;
@@ -60,7 +67,9 @@ static esp_err_t nvs_store(void){
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if(err != ESP_OK) return err;
     size_t n = offsetof(paired_blob_t, entries) + (size_t)s_list.count * sizeof(paired_entry_t);
-    if(s_list.count == 0){
+    /* An empty list is dropped from NVS, unless it still carries the
+     * owner-released marker: that must survive reboots until a reset. */
+    if(s_list.count == 0 && s_list.owner_sub[0] == 0){
         err = nvs_erase_key(h, NVS_KEY_LIST);
         if(err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
     }else{
@@ -143,8 +152,12 @@ static void copy_field(char *dst, size_t dst_size, const char *src){
 }
 
 /* Role an account gets: OWNER iff it is the owning account. Mutex held. */
+static bool owner_released_locked(void){
+    return strcmp(s_list.owner_sub, OWNER_RELEASED) == 0;
+}
+
 static uint8_t role_for_locked(const char *user_sub){
-    if(s_list.owner_sub[0] != 0 &&
+    if(s_list.owner_sub[0] != 0 && !owner_released_locked() &&
        strncmp(user_sub, s_list.owner_sub, PAIRED_SUB_MAX) == 0){
         return PAIRED_ROLE_OWNER;
     }
@@ -191,7 +204,15 @@ void paired_list_init(void){
         dirty = true;
     }
     if(dirty) nvs_store();
-    CY_LOGI(TCP_SERVER_DB, "paired_list: %u entr%s", s_list.count, s_list.count == 1 ? "y" : "ies");
+    CY_LOGI(TCP_SERVER_DB, "paired_list: %u entr%s%s", s_list.count, s_list.count == 1 ? "y" : "ies",
+            s_list.owner_sub[0] != 0 && !owner_released_locked() ? "" : ", no owner");
+}
+
+bool paired_list_owner_released(void){
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool released = owner_released_locked();
+    xSemaphoreGive(s_mutex);
+    return released;
 }
 
 int paired_list_count(void){
@@ -222,16 +243,24 @@ bool paired_list_get(int index, paired_entry_t *out){
 
 int paired_list_add(const char *user_sub, const char *user_email,
                     uint8_t key[PAIRED_KEY_LEN],
-                    uint32_t paired_at, paired_role_t *role_out){
+                    uint32_t paired_at, bool claim, paired_role_t *role_out,
+                    bool *claimed_out){
     if(user_sub == NULL || key == NULL || user_sub[0] == 0) return -1;
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
 
     int i = find_locked(user_sub);
 
-    /* First phone to pair claims ownership for its account (bootstrap). */
+    /* Pairing never makes an owner: every account that enrolls is a user,
+     * on a new device too, and a device that already has an owner (older
+     * firmware) keeps it. Only a claim (ENROLL ...,claim) takes the role, and
+     * only while the ownership window is open (paired_list_ownership_window_open,
+     * the future "Set ownership" button) and the device has no owner. */
     bool claimed_owner = false;
-    if(s_list.owner_sub[0] == 0){
+    char owner_before[PAIRED_SUB_MAX + 1];
+    memcpy(owner_before, s_list.owner_sub, sizeof(owner_before));
+    if(claim && paired_list_ownership_window_open() &&
+       (s_list.owner_sub[0] == 0 || owner_released_locked())){
         copy_field(s_list.owner_sub, sizeof(s_list.owner_sub), user_sub);
         claimed_owner = true;
     }
@@ -247,7 +276,7 @@ int paired_list_add(const char *user_sub, const char *user_email,
         memcpy(key, e->key, PAIRED_KEY_LEN);
     }else{
         if(s_list.count >= PAIRED_LIST_MAX){
-            if(claimed_owner) s_list.owner_sub[0] = 0;
+            if(claimed_owner) memcpy(s_list.owner_sub, owner_before, sizeof(s_list.owner_sub));
             xSemaphoreGive(s_mutex);
             CY_LOGW(TCP_SERVER_DB, "paired_list: full (%d)", PAIRED_LIST_MAX);
             return -1;
@@ -277,12 +306,13 @@ int paired_list_add(const char *user_sub, const char *user_email,
             *e = before;
         }
         memset(&before, 0, sizeof(before));
-        if(claimed_owner) s_list.owner_sub[0] = 0;
+        if(claimed_owner) memcpy(s_list.owner_sub, owner_before, sizeof(s_list.owner_sub));
         xSemaphoreGive(s_mutex);
         return -1;
     }
     memset(&before, 0, sizeof(before));
     if(role_out) *role_out = (paired_role_t)e->role;
+    if(claimed_out) *claimed_out = claimed_owner;
     xSemaphoreGive(s_mutex);
 
     CY_LOGI(TCP_SERVER_DB, "paired_list: #%d %s (%s) role %u", i, e->user_sub, e->user_email, e->role);
@@ -309,6 +339,42 @@ esp_err_t paired_list_remove(int index){
     return err;
 }
 
+esp_err_t paired_list_release_owner(int index){
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if(index < 0 || index >= s_list.count || s_list.entries[index].role != PAIRED_ROLE_OWNER){
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_INVALID_ARG;
+    }
+    paired_entry_t removed = s_list.entries[index];
+    char old_owner[PAIRED_SUB_MAX + 1];
+    memcpy(old_owner, s_list.owner_sub, sizeof(old_owner));
+
+    for(int i = index ; i < s_list.count - 1 ; i++){
+        s_list.entries[i] = s_list.entries[i + 1];
+    }
+    memset(&s_list.entries[s_list.count - 1], 0, sizeof(paired_entry_t));
+    s_list.count--;
+    copy_field(s_list.owner_sub, sizeof(s_list.owner_sub), OWNER_RELEASED);
+
+    esp_err_t err = nvs_store();
+    if(err != ESP_OK){
+        /* Undo so RAM and flash stay in step: the owner is still paired. */
+        for(int i = s_list.count ; i > index ; i--){
+            s_list.entries[i] = s_list.entries[i - 1];
+        }
+        s_list.entries[index] = removed;
+        s_list.count++;
+        memcpy(s_list.owner_sub, old_owner, sizeof(s_list.owner_sub));
+    }
+    memset(&removed, 0, sizeof(removed));
+    xSemaphoreGive(s_mutex);
+    if(err == ESP_OK){
+        CY_LOGW(TCP_SERVER_DB, "paired_list: owner left — no owner until a factory reset");
+        mdns_discovery_refresh();                   /* TXT paired= */
+    }
+    return err;
+}
+
 esp_err_t paired_list_rotate_owner_key(void){
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     uint8_t old[PAIRED_KEY_LEN];
@@ -330,6 +396,42 @@ esp_err_t paired_list_rotate_owner_key(void){
     xSemaphoreGive(s_mutex);
     if(rotated >= 0 && err == ESP_OK){
         CY_LOGI(TCP_SERVER_DB, "paired_list: owner key rotated");
+    }
+    return err;
+}
+
+/* "Set ownership" (not built yet): a press of the device's button will open
+ * a short window in which one claim may take the owner role. Until then the
+ * window is never open, so no account becomes owner. */
+bool paired_list_ownership_window_open(void){
+    return false;
+}
+
+esp_err_t paired_list_demote_owner(void){
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    /* Never paired (fresh unit): the first ENROLL becomes owner anyway. */
+    if(s_list.count == 0 && s_list.owner_sub[0] == 0){
+        xSemaphoreGive(s_mutex);
+        return ESP_OK;
+    }
+    paired_blob_t *before = malloc(sizeof(*before));
+    if(before == NULL){
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_NO_MEM;
+    }
+    *before = s_list;
+    for(int i = 0 ; i < s_list.count ; i++){
+        if(s_list.entries[i].role == PAIRED_ROLE_OWNER) s_list.entries[i].role = PAIRED_ROLE_USER;
+    }
+    s_list.owner_sub[0] = 0;                 /* no owner */
+    esp_err_t err = nvs_store();
+    if(err != ESP_OK) s_list = *before;      /* RAM and flash stay in step */
+    memset(before, 0, sizeof(*before));      /* held keys */
+    free(before);
+    xSemaphoreGive(s_mutex);
+    if(err == ESP_OK){
+        CY_LOGW(TCP_SERVER_DB, "paired_list: factory reset — no owner, every account is a user");
+        mdns_discovery_refresh();
     }
     return err;
 }

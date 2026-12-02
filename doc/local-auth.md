@@ -48,7 +48,7 @@ All under [src/security/](../src/security/), wired in by
 |---|---|
 | `local_session.{c,h}` | one slot per socket: framing count, auth state machine, SRP handle, current key, nonces, GCM counters, paired-list index, role. Acquired on `accept`, released (keys wiped) on close. Never moves — the fix for the old global `tcp_rec_data_counter`. |
 | `device_password.{c,h}` | NVS `cy_sec/pw_salt` + `pw_ver` (SRP verifier), `set/clear/get`, guess rate limiting (per IP in RAM, global persisted). |
-| `paired_list.{c,h}` | NVS blob `cy_sec/paired`: up to 16 × `{userSub, userEmail, K_account, pairedAt, role}`, one per account (`userEmail` = the owner's label in `LIST`). Blob v3; a v2 blob (with `installId` / `displayName`) is migrated on boot, `displayName` becoming the label. Role follows `owner_sub` (the first account to pair). |
+| `paired_list.{c,h}` | NVS blob `cy_sec/paired`: up to 16 × `{userSub, userEmail, K_account, pairedAt, role}`, one per account (`userEmail` = the owner's label in `LIST`). Blob v3; a v2 blob (with `installId` / `displayName`) is migrated on boot, `displayName` becoming the label. Role follows `owner_sub` (the first account to pair; `-` once the owner unpaired, until a factory reset). |
 | `pake_handler.{c,h}` | `PAKE1..4` over `esp_srp`. Also `security_send_line()`, the direct-send helper the handshake replies use. |
 | `local_auth.{c,h}` | `ENROLL`, `AUTH1..3`; HMAC-SHA256 / HKDF-SHA256 helpers on `mbedtls_md`. |
 | `enc_frame.{c,h}` | `ENC:` framing: unwrap on receive (`tcp_client_recv.c`), wrap on send (`tcp_client_list.c` send task and `security_send_line`). PSA AEAD on mbedTLS 4 / `mbedtls_gcm` on 3. |
@@ -183,14 +183,42 @@ dev -> ACK                       | ERR:BADFMT | ERR:STORE
   password on the same socket to get (and escrow) the new key.
 
 app -> UNPAIR                    (any authenticated session)
-dev -> ACK                       | ERR:OWNER | ERR:AUTH | ERR:UNKNOWN
+dev -> ACK                       | ERR:AUTH | ERR:UNKNOWN | ERR:STORE
   Removes the CALLER's own account entry ("delete this device from my
-  account") — every phone of the account loses local access — and publishes
-  an `unpaired` event. USER accounts only: the owner gets `ERR:OWNER` and
-  stays paired. Ownership belongs to the account that onboarded the device
-  (the first to ENROLL after a factory reset) and never moves to another
-  account; only `RESET` or the power-cycle factory reset clears it. The app's
-  "Delete device" on the owner's phone therefore only hides the device.
+  account") — every phone of the account loses local access and must pair
+  with the device password again — and publishes an `unpaired` event
+  (role `owner` or `user`). The entry is gone before the `ACK`, so the app
+  deletes the device on its side only after the `ACK`; without one (no
+  connection, `ERR:STORE`) it keeps the device. "Delete device" therefore
+  needs a live connection to the device.
+
+  The OWNER may unpair too. The device then has **no owner** until a
+  factory reset: the other accounts keep working as users, new phones still
+  pair with the password (as users), owner-only commands get `ERR:AUTH`
+  from everyone, and the owner's own account, if it pairs again, comes
+  back as a user. Only the power-cycle factory reset (or `RESET`, which
+  needs an owner) ends this, and the next account to onboard the device
+  becomes owner. The marker (`owner_sub` = `-` in the paired-list blob) is
+  persisted, so it survives reboots even with an empty list.
+
+  **No owner from pairing.** Pairing (`ENROLL`) never makes an owner: every
+  account that enrolls is a user, on a brand-new device too, whether it came
+  through Wi-Fi onboarding or a later pairing. Ownership will be a separate
+  step ("Set ownership", not built yet). A device that already has an owner
+  (from older firmware) keeps it until a reset.
+
+  **Claim (kept for "Set ownership", switched off).** `ENROLL:...,claim`
+  asks for the owner role. It is granted only while
+  `paired_list_ownership_window_open()` is true and the device has no owner;
+  then the device also queues an `owner` pairing event so the backend makes
+  the account the cloud owner. Today the window is never open, so a claim
+  pairs as a plain user.
+
+  **Power-cycle factory reset (5 power cycles).** The owner becomes a user
+  and keeps its entry and key; every other account stays paired; the
+  password is cleared; the device has no owner. The `reset` event carries
+  role `keep`, so the backend keeps the accounts' grants and keys. `RESET`
+  (owner command) still wipes the whole list.
 
 app -> RESET
 dev -> ACK                       (then the list + password are wiped, every session de-authenticated)
@@ -206,12 +234,11 @@ dev -> DISCOVERYMODE:<1|2|3>     the mode currently applied
 
 Non-owner → `ERR:AUTH`. Revoking an account drops every one of its sessions
 that is connected right now. `REVOKE` of the caller's OWN entry is refused
-(`ERR:OWNER`) so the device is never left without a manager — that is
-`UNPAIR`. `PWSET` revokes every non-owner account (they re-pair with the new
+(`ERR:OWNER`) — leaving is `UNPAIR`. `PWSET` revokes every non-owner account (they re-pair with the new
 password); the owner account is kept. A stolen phone means revoking the whole
 account and pairing again: that mints a new `K_account`, which the app escrows
-in place of the old one. For the owner (who cannot unpair) it is `PWSET`, which
-rotates the owner key.
+in place of the old one. For the owner it is `PWSET`, which rotates the owner
+key (`UNPAIR` would give up ownership until a factory reset).
 
 ### Open device (no password stored)
 

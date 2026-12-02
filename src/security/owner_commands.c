@@ -265,33 +265,37 @@ static void handle_discoverymode_get(local_session_t *s){
 
 /* The caller removes its OWN entry from the paired list — "delete this
  * device from my account". The entry is the account's, so every phone of the
- * account loses local access (their sessions are de-authenticated too). Any
- * authenticated USER session. The owner is refused (ERR:OWNER) and stays
- * paired: ownership belongs to the account that onboarded the device and
- * never moves — only a factory reset (RESET, or the power-cycle reset) clears
- * it. Deleting the device from the owner's app list just hides it there. */
+ * account loses local access (their sessions are de-authenticated too) and
+ * its next connection has to pair with the device password again. Any
+ * authenticated session, the owner's included: when the owner leaves, the
+ * device keeps NO owner — the other accounts keep working as users, new
+ * phones still pair (as users) with the password, owner-only commands are
+ * refused to everyone, and only a factory reset (the power-cycle reset)
+ * lets the next account to onboard the device become owner. The entry is
+ * removed BEFORE the ACK, so the app only deletes the device on its side
+ * once the device has really forgotten the account. */
 static void handle_unpair(local_session_t *s){
     paired_entry_t e;
     if(!paired_list_get(s->paired_index, &e)){
         send_err(s->sock, "UNKNOWN");
         return;
     }
-    if(e.role == PAIRED_ROLE_OWNER){
-        memset(e.key, 0, sizeof(e.key));
-        send_err(s->sock, "OWNER");
-        CY_LOGI(TCP_SERVER_DB, "unpair: refused for owner %s", e.user_sub);
-        return;
-    }
     memset(e.key, 0, sizeof(e.key));
-    /* Reply while the session key is still valid. */
-    security_send_line(s->sock, "ACK");
+    bool was_owner = e.role == PAIRED_ROLE_OWNER;
 
     int index = s->paired_index;
-    if(paired_list_remove(index) == ESP_OK){
-        local_session_on_paired_removed(index);   /* de-auths this session too */
-        pairing_events_push("unpaired", e.user_sub, "user");
-        CY_LOGI(TCP_SERVER_DB, "unpair: %s (%s) removed self", e.user_sub, e.user_email);
+    esp_err_t err = was_owner ? paired_list_release_owner(index)
+                              : paired_list_remove(index);
+    if(err != ESP_OK){
+        send_err(s->sock, "STORE");
+        return;
     }
+    /* Reply while the session key is still valid, then de-auth. */
+    security_send_line(s->sock, "ACK");
+    local_session_on_paired_removed(index);   /* de-auths this session too */
+    pairing_events_push("unpaired", e.user_sub, was_owner ? "owner" : "user");
+    CY_LOGI(TCP_SERVER_DB, "unpair: %s %s (%s) removed self",
+            was_owner ? "owner" : "user", e.user_sub, e.user_email);
 }
 
 /* ---- dispatch --------------------------------------------------------- */
