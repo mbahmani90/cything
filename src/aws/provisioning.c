@@ -261,7 +261,8 @@ static int build_csr_base64(char *b64_out, size_t b64_out_size, size_t *b64_out_
     ret = mbedtls_x509write_csr_set_subject_name(&req, "CN=cyl-device");
     if (ret != 0) goto done;
 
-    unsigned char der_buf[CSR_DER_BUF_LEN];
+    /* static: keeps it off tcp_client_recv's stack (see CSRREQ below). */
+    static unsigned char der_buf[CSR_DER_BUF_LEN];
     /* Written at the END of the buffer — the return value is the length; the
      * CSR bytes start at der_buf + sizeof(der_buf) - der_len. */
     int der_len = PROV_CSR_WRITE_DER(&req, der_buf, sizeof(der_buf));
@@ -404,7 +405,10 @@ bool provisioning_handle_tcp_line(char *line, int line_len, int sock) {
     }
 
     if (memcmp(line, "CSRREQ", 6) == 0) {
-        char b64[400];
+        /* static, like the REQID buffers: on mbedTLS 4 the PSA key generation
+         * under build_csr_base64() runs deep enough that these ~1.1 KB on the
+         * tcp_client_recv stack overflowed it (TCP_SERVER_RECV_TASK_STACK_SIZE). */
+        static char b64[400];
         size_t b64_len = 0;
         int ret = build_csr_base64(b64, sizeof(b64), &b64_len);
         if (ret != 0) {
@@ -414,7 +418,7 @@ bool provisioning_handle_tcp_line(char *line, int line_len, int sock) {
         }
         b64[b64_len] = '\0';
 
-        char resp[420];
+        static char resp[420];
         snprintf(resp, sizeof(resp), "CSR:%s", b64);
         send_line(sock, resp);
         s_state = HS_SENT_CSR;

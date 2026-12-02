@@ -370,7 +370,7 @@ Things worth knowing that follow from the table:
 | `TCP_RECEIVE_DATA_LENGTH` | `5120` | [tcp_server/tcp_client_recv.h](../src/tcp_server/tcp_client_recv.h) | max line length incl. `\n` |
 | `TCP_RECEIVE_DATA_SUFFIX` / `_LENGTH` | `"\n"` / `1` | [tcp_server/tcp_client_recv.h](../src/tcp_server/tcp_client_recv.h) | line terminator |
 | `TCP_RECEIVE_TIMEOUT_MS` | `100` | [tcp_server/tcp_client_recv.h](../src/tcp_server/tcp_client_recv.h) | inter-byte `SO_RCVTIMEO` |
-| `TCP_SERVER_TASK_STACK_SIZE` / `TCP_SERVER_RECV_TASK_STACK_SIZE` | `4096` / `10240` | [common/task_config.h](../src/common/task_config.h) | stack for the listener / for each client task; the client stack holds `rx_buffer[TCP_RECEIVE_DATA_LENGTH]` plus ~3.5 KB of call chain, so it must grow with the line length |
+| `TCP_SERVER_TASK_STACK_SIZE` / `TCP_SERVER_RECV_TASK_STACK_SIZE` | `4096` / `12288` | [common/task_config.h](../src/common/task_config.h) | stack for the listener / for each client task; the client stack holds `rx_buffer[TCP_RECEIVE_DATA_LENGTH]` plus ~3.5 KB of call chain, so it must grow with the line length |
 | `CONSTANT_TCP_RECEIVE_LEN` | undefined | [tcp_server/tcp_client_recv.h](../src/tcp_server/tcp_client_recv.h) | if defined, read fixed `TCP_RECEIVE_DATA_LENGTH`-byte blocks instead of lines (that path references an undeclared `sock` and does not currently compile) |
 | `TCP_SERVER_DB` | `1` | [common/cy_log.h](../src/common/cy_log.h) | `0`/`1` switch for the server's `CY_LOGx(TCP_SERVER_DB, …)` tracing; `0` compiles the logs out |
 | `SEND_TO_ALL` | `-2` | [tcp_server/tcp_client_list.h](../src/tcp_server/tcp_client_list.h) | sentinel socket for broadcast |

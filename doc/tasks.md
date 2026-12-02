@@ -16,7 +16,7 @@ priority.
 |---|---|---|---|---|---|---|
 | [`wifi_init_sta`](../src/wifi/station_mode.c) | `wifi_init_sta_task` | 4096 (`WIFI_STA_TASK_STACK_SIZE`) | 5 | [cything.c:73](../src/cything.c:73) — STA mode boot | `NULL` | one-shot: brings up Wi-Fi station, waits for connect, starts `aws_iot_task`, then `vTaskDelete` |
 | [`tcp_server_task`](../src/tcp_server/tcp_server.c) | `tcp_server` | 4096 (`TCP_SERVER_TASK_STACK_SIZE`) | 5 | [cything.c:82](../src/cything.c:82) (AP mode) · [wifi/station_mode.c](../src/wifi/station_mode.c) (STA got-IP) · [wifi/station_mode.c](../src/wifi/station_mode.c) (static-IP variant) | `AF_INET` | forever: listen/accept loop — see [tcp-server.md](tcp-server.md) |
-| [`tcp_client_recv_task`](../src/tcp_server/tcp_client_recv.c) | `tcp_client_recv` | 10240 (`TCP_SERVER_RECV_TASK_STACK_SIZE`) | 5 | [tcp_server.c](../src/tcp_server/tcp_server.c) — once per accepted TCP client | `account_struct *` | per-connection: exits when the client disconnects or `recv` errors |
+| [`tcp_client_recv_task`](../src/tcp_server/tcp_client_recv.c) | `tcp_client_recv` | 12288 (`TCP_SERVER_RECV_TASK_STACK_SIZE`) | 5 | [tcp_server.c](../src/tcp_server/tcp_server.c) — once per accepted TCP client | `account_struct *` | per-connection: exits when the client disconnects or `recv` errors |
 | [`tcp_response_send_task`](../src/tcp_server/tcp_client_list.c) | `tcp_response_send` | 3072 (`TCP_RESPONSE_SEND_TASK_STACK_SIZE`) | 5 | [cything.c:54](../src/cything.c:54) — at boot, before Wi-Fi | `NULL` | forever: blocks on `tcp_response_fifo`, sends each drained batch to every TCP client — see [send-buffers.md](send-buffers.md) |
 | [`udp_server_task`](../src/udp_socket/udp_server.c) | `udp_server` | 4096 (`UDP_SERVER_TASK_STACK_SIZE`) | 5 | [cything.c:81](../src/cything.c:81) (AP mode) · [wifi/station_mode.c](../src/wifi/station_mode.c) (STA got-IP) · [wifi/station_mode.c](../src/wifi/station_mode.c) (static-IP variant) | `AF_INET` | forever: unicast `GET_INFO` replies (discovery itself is mDNS) |
 | [`aws_iot_task`](../src/aws/aws_iot_handler.c) | `aws_iot_task` | 4096 (`AWS_IOT_TASK_STACK_SIZE`) | **0** | [wifi/station_mode.c](../src/wifi/station_mode.c) — after STA connect, only if provisioned and `IS_REMOTE_CON_ENABLE` | `NULL` | forever: MQTT connect / subscribe / process loop with reconnect; drains `mqtt_response_fifo` every `mqtt_response_get_period_ms()` — see [send-buffers.md](send-buffers.md) |
@@ -88,9 +88,10 @@ Kept here so nobody re-adds them by accident without checking the history:
   `WIFI_STA_DB` / `UDP_DB`. Check the monitor after flashing: a "free" figure
   below ~1000 bytes means the size should go back up. A genuine overflow
   panics with `A stack overflow in task <name> has been detected`.
-- **`tcp_client_recv_task` is 10240** because `rx_buffer[TCP_RECEIVE_DATA_LENGTH]`
+- **`tcp_client_recv_task` is 12288** because `rx_buffer[TCP_RECEIVE_DATA_LENGTH]`
   (5120) is a stack local and the deepest handler (provisioning / mbedTLS)
-  adds ~3.5 KB. It logs its high-water mark after every processed line under
+  adds ~3.5 KB on mbedTLS 3 and more on mbedTLS 4 (ESP-IDF 6), where 10240
+  overflowed on `CSRREQ`. It logs its high-water mark after every processed line under
   `TCP_SERVER_DB`; a `CSRREQ` exercises the worst case. Each connected client
   costs one such stack, so ~5–7 clients is the practical ceiling on a
   no-PSRAM ESP32.
