@@ -22,9 +22,11 @@
 
 /* One per connected TCP client (tcp_client_recv_task).
  * rx_buffer[TCP_RECEIVE_DATA_LENGTH] is a stack local, so this must be
- * TCP_RECEIVE_DATA_LENGTH + ~3.5 KB for the deepest call chain (provisioning
- * / mbedTLS). 5120 + 3.5 KB ~= 8.6 KB -> 10240 leaves ~1.6 KB margin. */
-#define TCP_SERVER_RECV_TASK_STACK_SIZE   10240
+ * TCP_RECEIVE_DATA_LENGTH + the deepest call chain (provisioning / mbedTLS).
+ * 10240 overflowed on CSRREQ under mbedTLS 4 (ESP-IDF 6), whose PSA key
+ * generation needs more stack than mbedTLS 3's ecp_gen_key: 12288 leaves
+ * ~2 KB of extra headroom for it. */
+#define TCP_SERVER_RECV_TASK_STACK_SIZE   12288
 #define TCP_SERVER_RECV_TASK_PRIORITY     5
 
 /* Local response sender: drains tcp_response_fifo to every TCP client as
