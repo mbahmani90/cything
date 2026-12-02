@@ -38,12 +38,14 @@ void reset_handler(){
         registeration_reset_counter++;
 
         if(registeration_reset_counter > 4){
-            /* Factory reset by power cycling: the unit goes back to pairing
-             * mode with no owner — whoever provisions it next sets the
-             * password (doc/local-auth.md, "Threat model"). */
-            paired_list_clear();
+            /* Factory reset by power cycling: back to onboarding mode. The
+             * owner becomes a user and the device has no owner; every account
+             * keeps its pairing. The password is cleared so someone who never
+             * knew it can onboard; paired accounts reconnect with their keys
+             * (doc/local-auth.md, "Threat model"). */
+            paired_list_demote_owner();
             device_password_clear();
-            pairing_events_push("reset", "", "");
+            pairing_events_push("reset", "", "keep");   /* accounts kept: the backend keeps grants and keys */
             flash_store_wifi_router_info("0" , "0" , (char *) WIFI_AP_MODE , 2 , 2);
             registeration_reset_counter = 0;
             flash_erase_write_reset_counter(registeration_reset_counter);

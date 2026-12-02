@@ -17,7 +17,8 @@
  * Each entry carries K_account, the 32-byte random secret the reconnect
  * handshake (AUTH1..3) is keyed on. Ownership is bound to the account: the
  * list stores an `owner_sub` (the sub of the first account to pair), and an
- * entry is OWNER iff its user_sub equals it. The owner-only commands
+ * entry is OWNER iff its user_sub equals it. Once the owner unpairs itself
+ * the device has no owner until a factory reset (paired_list_release_owner). The owner-only commands
  * (LIST / REVOKE / PWSET / RESET) check that role.
  *
  * Stored as one NVS blob ("cy_sec" / "paired"): a header + up to
@@ -54,19 +55,28 @@ int  paired_list_find(const char *user_sub);
 /* Copy entry `index` into *out. False if the index is out of range. */
 bool paired_list_get(int index, paired_entry_t *out);
 
-/* Enroll an account. `key` (PAIRED_KEY_LEN bytes) is in/out: a fresh random
+/* Enroll an account. It is a user: pairing never makes an owner (a device
+ * that already has one, from older firmware, keeps it). The one exception is
+ * `claim` (ENROLL ...,claim) while paired_list_ownership_window_open() and the
+ * device has no owner: then this account becomes the owner and `claimed_out`
+ * (optional) is set true. `key` (PAIRED_KEY_LEN bytes) is in/out: a fresh random
  * key on entry. If `user_sub` has no entry, one is appended with that key.
  * If it already has one, the account's key is kept — never rotated here, or
  * its other phones and the backend escrow would stop working — and copied
- * into `key`. The first account to pair sets owner_sub; every entry's role
- * then follows owner_sub. A non-empty `user_email` replaces the stored
+ * into `key`. Every entry's role follows owner_sub. A non-empty `user_email` replaces the stored
  * one (NULL / empty keeps it). Strings are truncated to the field sizes. Atomic,
  * so two phones of one account enrolling at once get the same key. Returns
  * the entry index, or -1 if the list is full / the write failed. `role_out`
  * (optional) receives the entry's role. */
 int  paired_list_add(const char *user_sub, const char *user_email,
                      uint8_t key[PAIRED_KEY_LEN],
-                     uint32_t paired_at, paired_role_t *role_out);
+                     uint32_t paired_at, bool claim, paired_role_t *role_out,
+                     bool *claimed_out);
+
+/* True while a claim may take the owner role. Reserved for the future
+ * "Set ownership" step (a button press opens a short window); today it is
+ * always false, so no account becomes owner. */
+bool paired_list_ownership_window_open(void);
 
 /* Give the OWNER entry (the owning account) a fresh random key. Called on
  * PWSET: a key handed out while the device was open — to anyone who claimed
@@ -74,9 +84,26 @@ int  paired_list_add(const char *user_sub, const char *user_email,
  * re-enroll with the new password (or fetch the new key from the escrow). */
 esp_err_t paired_list_rotate_owner_key(void);
 
+/* The owner unpairs itself: remove the OWNER entry `index` and leave the
+ * device with no owner. Nobody becomes owner again — later ENROLLs are users,
+ * and owner-only commands are refused to everyone — until paired_list_clear()
+ * (RESET / power-cycle factory reset). The marker is persisted, so it survives
+ * reboots even when the list is empty. ESP_ERR_INVALID_ARG if `index` is not
+ * the owner entry; on a store failure nothing changes. */
+esp_err_t paired_list_release_owner(int index);
+
+/* True after the owner unpaired itself, until a factory reset. */
+bool paired_list_owner_released(void);
+
+/* Power-cycle factory reset: the owner becomes a user (keeps its entry and
+ * key), every other account stays, and the device has no owner. Nothing to do
+ * on a never-paired unit. */
+esp_err_t paired_list_demote_owner(void);
+
 /* Remove entry `index`. The caller enforces the owner rule. */
 esp_err_t paired_list_remove(int index);
 
-/* Wipe the whole list (RESET). */
+/* Wipe the whole list (RESET), including the no-owner marker. The next
+ * account to pair is a user like any other (see paired_list_add). */
 esp_err_t paired_list_clear(void);
 

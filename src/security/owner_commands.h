@@ -28,9 +28,13 @@
  *
  *   app -> UNPAIR                    (any authenticated session — removes the
  *   dev -> ACK                       caller's OWN account entry, so all its
- *          or ERR:OWNER              phones. The owner is refused and stays
- *                                    paired: ownership only ends on RESET /
- *                                    power-cycle factory reset)
+ *          or ERR:STORE              phones; they must pair with the password
+ *                                    again. ACK only once the entry is gone.
+ *                                    The owner may unpair too: the device then
+ *                                    has NO owner until a power-cycle factory
+ *                                    reset — other accounts keep working, new
+ *                                    phones pair as users, owner-only commands
+ *                                    get ERR:AUTH)
  *
  *   app -> RESET
  *   dev -> ACK

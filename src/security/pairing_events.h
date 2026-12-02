@@ -10,7 +10,7 @@
  * happened: after ENROLL / REVOKE / RESET the device publishes
  *
  *   topic    <sourceTerminalId>/<deviceType>/<deviceId>/pairing
- *   payload  {"event":"paired"|"unpaired"|"reset","userSub":"…","role":"owner"|"user","at":<unix s>}
+ *   payload  {"event":"paired"|"unpaired"|"reset"|"owner","userSub":"…","role":"owner"|"user","at":<unix s>}
  *
  * over its own mutual-TLS MQTT connection, so the backend can trust that
  * it is genuine — a phone cannot forge it. Events are queued in NVS until
