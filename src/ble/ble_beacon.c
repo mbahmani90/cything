@@ -28,6 +28,7 @@
 #include "ble/discovery_mode.h"
 #include "aws/provisioning.h"
 #include "common/cy_log.h"
+#include "device_config/cy_config.h"
 #include "wifi/wifi_info_handler.h"
 
 /* One AD structure holds at most 29 bytes of data (31 - length - type). */
@@ -49,12 +50,74 @@ static uint8_t  mfg_data[MFG_LEN] = {
     (uint8_t)(BLE_BEACON_COMPANY_ID & 0xFF), (uint8_t)(BLE_BEACON_COMPANY_ID >> 8),
     BLE_BEACON_PAYLOAD_VER, 0, 0, 0, 0
 };
+/* Scan response with the ID as service data: 31 - (2 + 2 + 12) - 2 bytes of name. */
+#define BEACON_NAME_WITH_ID_MAX (31 - (2 + 2 + BLE_BEACON_ID_LEN) - 2)
+
 static char     adv_name[BEACON_NAME_MAX + 1];
 static bool     adv_name_complete = true;
+/* Service data: UUID (LE) | the deviceId's 12 bytes. Valid when has_id_data. */
+static uint8_t  id_svc_data[2 + BLE_BEACON_ID_LEN];
+static bool     has_id_data = false;
+/* The deviceId: GAP name (bonding prompt, connected clients) and logs. */
+static char     gap_name[BEACON_NAME_MAX + 1];
 
-/* Identity for the scan response: the provisioned deviceId, else the unit
- * suffix the soft-AP / pairing name also carry. Fixed for this boot — a
- * provisioning handshake ends in a reboot (aws/provisioning.c PFIN). */
+static int b64url_value(char c){
+    if(c >= 'A' && c <= 'Z') return c - 'A';
+    if(c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if(c >= '0' && c <= '9') return c - '0' + 52;
+    if(c == '-') return 62;
+    if(c == '_') return 63;
+    return -1;
+}
+
+/* "dev_" + 16 base64url characters -> the 12 bytes the backend drew
+ * (provision-device: 'dev_' + randomBytes(12).toString('base64url')).
+ * False for any other form; the beacon then keeps the old text name. */
+static bool decode_device_id(const char *device_id, uint8_t out[BLE_BEACON_ID_LEN]){
+    if(strncmp(device_id, "dev_", 4) != 0 || strlen(device_id) != 4 + 16){
+        return false;
+    }
+    const char *s = device_id + 4;
+    for(int group = 0; group < 4; group++){
+        uint32_t v = 0;
+        for(int i = 0; i < 4; i++){
+            int d = b64url_value(s[group * 4 + i]);
+            if(d < 0){
+                return false;
+            }
+            v = (v << 6) | (uint32_t)d;
+        }
+        out[group * 3]     = (uint8_t)(v >> 16);
+        out[group * 3 + 1] = (uint8_t)(v >> 8);
+        out[group * 3 + 2] = (uint8_t)v;
+    }
+    return true;
+}
+
+/* Copies at most max bytes of src without splitting a UTF-8 character.
+ * Returns true when all of src fit. */
+static bool copy_utf8(char *dst, size_t max, const char *src){
+    size_t len = strlen(src);
+    if(len <= max){
+        memcpy(dst, src, len);
+        dst[len] = '\0';
+        return true;
+    }
+    size_t cut = max;
+    while(cut > 0 && ((uint8_t)src[cut] & 0xC0) == 0x80){
+        cut--;                              /* src[cut] continues a character: cut before it */
+    }
+    memcpy(dst, src, cut);
+    dst[cut] = '\0';
+    return false;
+}
+
+/* Identity for the scan response. Provisioned: the deviceId as 12 bytes of
+ * service data and the device name as the local name (falls back to the
+ * deviceId as the name when the ID isn't in the backend's form or the name
+ * is empty). Not provisioned: the unit suffix the soft-AP / pairing name also
+ * carry. Fixed for this boot — a provisioning handshake ends in a reboot
+ * (aws/provisioning.c PFIN). */
 static void build_name(void){
     char source_terminal_id[PROV_SOURCE_TERMINAL_ID_MAX];
     char device_id[PROV_DEVICE_ID_MAX];
@@ -62,14 +125,24 @@ static void build_name(void){
     provisioning_get_scan_fields(source_terminal_id, sizeof(source_terminal_id),
                                  device_id, sizeof(device_id),
                                  provision_state, sizeof(provision_state));
+    has_id_data = false;
     if(device_id[0] != '\0'){
-        adv_name_complete = strlen(device_id) <= BEACON_NAME_MAX;
-        snprintf(adv_name, sizeof(adv_name), "%.*s", BEACON_NAME_MAX, device_id);
+        snprintf(gap_name, sizeof(gap_name), "%.*s", BEACON_NAME_MAX, device_id);
+        if(cy_device_name[0] != '\0' && decode_device_id(device_id, id_svc_data + 2)){
+            id_svc_data[0] = (uint8_t)(BLE_BEACON_ID_SVC16 & 0xFF);
+            id_svc_data[1] = (uint8_t)(BLE_BEACON_ID_SVC16 >> 8);
+            has_id_data = true;
+            adv_name_complete = copy_utf8(adv_name, BEACON_NAME_WITH_ID_MAX, cy_device_name);
+        }else{
+            adv_name_complete = strlen(device_id) <= BEACON_NAME_MAX;
+            snprintf(adv_name, sizeof(adv_name), "%.*s", BEACON_NAME_MAX, device_id);
+        }
     }else{
         char suffix[7];
         wifi_get_unit_suffix(suffix, sizeof(suffix));
         snprintf(adv_name, sizeof(adv_name), "%s%s", BLE_PAIRING_NAME_PREFIX, suffix);
         adv_name_complete = true;
+        snprintf(gap_name, sizeof(gap_name), "%s", adv_name);
     }
 }
 
@@ -127,8 +200,14 @@ static void start_advertising_locked(void){
         return;
     }
 
-    /* Scan response: the identity as the local name (up to 29 bytes). */
+    /* Scan response: the deviceId's 12 bytes as service data (16 B) and the
+     * device name as the local name (up to 13 B) — or, without the ID data,
+     * the identity as the local name (up to 29 B). */
     memset(&rsp_fields, 0, sizeof(rsp_fields));
+    if(has_id_data){
+        rsp_fields.svc_data_uuid16 = id_svc_data;
+        rsp_fields.svc_data_uuid16_len = sizeof(id_svc_data);
+    }
     rsp_fields.name = (uint8_t *)adv_name;
     rsp_fields.name_len = strlen(adv_name);
     rsp_fields.name_is_complete = adv_name_complete;
@@ -236,10 +315,12 @@ void ble_beacon_start(void){
      * ble_host_run(): the host builds the attribute table on sync. */
     gatt = ble_app_gatt_service_count() > 0 && ble_app_gatt_register() == 0;
     build_name();
-    ble_svc_gap_device_name_set(adv_name);
+    /* The GAP name stays the deviceId: it is what the bonding prompt and a
+     * connected client see, and what the app's links match today. */
+    ble_svc_gap_device_name_set(gap_name);
 
     ble_host_run();                         /* advertising starts from on_sync */
-    ble_host_log_started(gatt ? "beacon + GATT server" : "beacon", adv_name);
+    ble_host_log_started(gatt ? "beacon + GATT server" : "beacon", gap_name);
 }
 
 void ble_beacon_on_ip(const esp_ip4_addr_t *ip){
