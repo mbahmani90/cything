@@ -415,15 +415,19 @@ void ble_pairing_start(void){
     ble_hs_cfg.sync_cb  = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
 
-    /* LE Secure Connections, no I/O -> Just Works; no bonding so a re-flashed
-     * device never fights a stale bond on the phone. Only matters when a
+    /* LE Secure Connections, no I/O -> Just Works. Bonded exactly like the
+     * station-mode GATT server (ble_app_gatt.c): the phone keeps the key from
+     * this pairing whether or not we ask it to, so we keep ours too. Without
+     * it, the device restarts on Wi-Fi with no key while the phone still holds
+     * one, and Android drops every BLE link with "This device is no longer
+     * paired" until the user forgets the device. Only matters when a
      * characteristic asks for encryption (BLE_PAIRING_REQUIRE_ENCRYPTION). */
     ble_hs_cfg.sm_io_cap  = BLE_HS_IO_NO_INPUT_OUTPUT;
-    ble_hs_cfg.sm_bonding = 0;
+    ble_hs_cfg.sm_bonding = BLE_APP_GATT_BONDING;
     ble_hs_cfg.sm_mitm    = 0;
     ble_hs_cfg.sm_sc      = 1;
-    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
