@@ -27,8 +27,10 @@
 #define BLE_PAIRING_INFO_ID     0x0006   /* read + notify: GET_INFO scan CSV */
 
 /* Writes to SSID / password / control need an encrypted link (LE Secure
- * Connections "Just Works", no PIN, no bonding). The phone pairs
- * automatically the first time it writes; the user sees one OS dialog. Set
+ * Connections "Just Works", no PIN, bonded like the station-mode GATT server:
+ * BLE_APP_GATT_BONDING). The phone pairs automatically the first time it
+ * writes; the user sees one OS dialog, and the key outlives the restart onto
+ * Wi-Fi. Set
  * to 0 to accept plain-text writes (debugging, or an app that cannot pair). */
 #define BLE_PAIRING_REQUIRE_ENCRYPTION 1
 

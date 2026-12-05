@@ -69,10 +69,17 @@ With `BLE_PAIRING_REQUIRE_ENCRYPTION` (default 1) the three writable
 characteristics require an **encrypted link**. The first write on a plain
 link fails with *Insufficient Encryption* and the phone OS pairs
 automatically — LE Secure Connections *Just Works*, no PIN — then retries.
-The user sees one pairing dialog. There is **no bonding**: a device that is
-re-flashed or reset never conflicts with a bond the phone still holds (and if
-a phone insists it is bonded, the device drops its side and re-pairs —
-`BLE_GAP_EVENT_REPEAT_PAIRING`).
+The user sees one pairing dialog. The link is **bonded**, exactly like the
+station-mode GATT server (`BLE_APP_GATT_BONDING`, keys in NVS): Android keeps
+the key from this pairing whether or not the device asks it to, so the device
+keeps its side too. It then still has the key after the restart onto Wi-Fi,
+and the phone's BLE link to the GATT server encrypts with it, with no second
+dialog. (An unbonded pairing here left the phone with a key the device never
+had: every later BLE link failed with Android's "This device is no longer
+paired" until the user forgot the device.) If a phone pairs again while the
+device still holds an old bond, the device drops its side and re-pairs
+(`BLE_GAP_EVENT_REPEAT_PAIRING`). A full flash erase still wipes the device's
+bonds; a phone paired before it has to forget the device once.
 
 ### Status
 
