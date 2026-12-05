@@ -9,8 +9,10 @@
  * local name in the scan response:
  *
  *   ADV      Flags | 128-bit scan service UUID | 0xFF: company, ver, ip1..ip4
- *   SCAN_RSP Local name = deviceId ("dev_…"), or "Cy_" + unit suffix while
- *            the device is not provisioned yet
+ *   SCAN_RSP 0x16: UUID16 0x0102, the deviceId's 12 bytes | Local name =
+ *            device name (cy_device_name, up to 13 B). Fallback: local name =
+ *            deviceId ("dev_…"), or "Cy_" + unit suffix while the device is
+ *            not provisioned yet
  *
  * A phone that hears it sends a unicast GET_INFO to that IP — no BLE
  * connection, no GATT. Exception: when the sketch has a GATT table

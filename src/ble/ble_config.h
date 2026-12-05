@@ -72,6 +72,16 @@
 #define BLE_BEACON_COMPANY_ID   0xFFFF
 #define BLE_BEACON_PAYLOAD_VER  0x01
 
+/* Scan response of a provisioned device: its deviceId ("dev_" + 16 base64url
+ * characters, i.e. 12 random bytes) as 16-bit Service Data under this UUID,
+ * holding the 12 raw bytes, and the device name (cy_device_name, as in the
+ * GET_INFO reply) as the local name. A separate AD type from the advertising
+ * packet's Manufacturer Data: phones merge the two packets, and a second
+ * 0xFFFF entry would replace the IP. 2+2+12 = 16 bytes leave 13 bytes of name
+ * in the 31-byte scan response; a longer name goes out shortened. */
+#define BLE_BEACON_ID_SVC16     0x0102
+#define BLE_BEACON_ID_LEN       12
+
 /* Beacon advertising interval, ms. Wider than pairing's: the beacon runs for
  * the device's whole uptime beside Wi-Fi (same 2.4 GHz radio, time-sliced),
  * and a phone scanning in the foreground still hears a 200-300 ms beacon

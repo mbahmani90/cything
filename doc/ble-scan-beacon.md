@@ -12,7 +12,7 @@
 
 Once the device is on the router it keeps Bluetooth up as a **non-connectable
 beacon**: it advertises a scan service UUID plus its **LAN IPv4**, and its
-identity as the local name. A phone that hears it sends a **unicast
+identity (deviceId and device name) in the scan response. A phone that hears it sends a **unicast
 `GET_INFO`** to that address and gets the same 9-field CSV as after an mDNS
 lookup ([udp-discovery.md](udp-discovery.md)). No BLE connection, no GATT.
 
@@ -35,7 +35,9 @@ app repo's `doc/ble-scan-beacon.md`.
 | PDU | `ADV_SCAN_IND` — non-connectable, scannable. Interval `BLE_BEACON_ADV_INTERVAL_MIN/MAX_MS` (200–300 ms) |
 | Advertising packet (30 B) | `Flags` (LE General Discoverable, BR/EDR unsupported) · **128-bit scan service UUID** (`BLE_SCAN_SVC_ID` = `0x0101` in the pairing base UUID, i.e. `6A480101-DC02-4C78-A1A3-64193A12E418` by default) · **Manufacturer Specific Data** |
 | Manufacturer data (7 B) | `company id` 2 B LE (`0xFFFF`, the SIG's reserved/internal id — we have no assigned one; the UUID beside it is the identifier) · `payload version` 1 B (`0x01`) · `IPv4` 4 B, `ip1..ip4` in dotted order |
-| Scan response | Local name: the provisioned **`deviceId`** (`dev_…`), or **`Cy_` + the 6-hex unit suffix** (same as the soft-AP SSID / pairing name) while the device is not provisioned yet. Names over 29 bytes are cut and flagged incomplete |
+| Scan response, provisioned (31 B max) | **16-bit Service Data** under `BLE_BEACON_ID_SVC16` (`0x0102`): the `deviceId`'s **12 bytes** (`dev_` + 16 base64url chars decoded; the app re-encodes them) · **Local name = the device name** (`cy_device_name`, the same as the GET_INFO reply's `deviceName`), at most 13 bytes, cut on a UTF-8 boundary and flagged shortened when longer |
+| Scan response, fallback | Local name: the **`deviceId`** when it isn't in the `dev_` + 16 base64url form or the device name is empty; **`Cy_` + the 6-hex unit suffix** (same as the soft-AP SSID / pairing name) while the device is not provisioned yet. Names over 29 bytes are cut and flagged incomplete |
+| GAP device name | Always the `deviceId` (or `Cy_…`): the bonding prompt and connected clients see it |
 | When | Only while the station holds an address: starts on `IP_EVENT_STA_GOT_IP` (restarts with the new address on a DHCP change), stops on `WIFI_EVENT_STA_DISCONNECTED`. Never in pairing (soft-AP) mode — that mode advertises the connectable pairing service instead ([ble-pairing.md](ble-pairing.md)) |
 
 The scan service id is a *different* slot from the pairing service (`0x0001`)
