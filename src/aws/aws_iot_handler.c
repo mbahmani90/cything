@@ -25,6 +25,33 @@
 
 bool is_connected_to_server = false;
 
+/* aws_iot_pause(): s_mqtt_paused asks aws_iot_task to close its connection
+ * and stay off; s_mqtt_idle says it holds none (true too while the task was
+ * never started). */
+static volatile bool s_mqtt_paused = false;
+static volatile bool s_mqtt_idle   = true;
+
+bool aws_iot_pause(uint32_t timeout_ms)
+{
+    const uint32_t step_ms = 50;
+
+    s_mqtt_paused = true;
+    for( uint32_t waited = 0; !s_mqtt_idle; waited += step_ms )
+    {
+        if( waited >= timeout_ms )
+        {
+            return false;
+        }
+        vTaskDelay( pdMS_TO_TICKS( step_ms ) );
+    }
+    return true;
+}
+
+void aws_iot_resume(void)
+{
+    s_mqtt_paused = false;
+}
+
 /* Remote drain state, used only from aws_iot_task (processLoopWithTimeout). */
 static char       mqtt_staging[ RESPONSE_FIFO_SIZE + 1 ];
 static TickType_t mqtt_last_send_tick = 0;
@@ -331,7 +358,7 @@ static int connectToServerWithBackoffRetries( NetworkContext_t * pNetworkContext
                 Clock_SleepMs( nextRetryBackOff );
             }
         }
-    } while( ( returnStatus == EXIT_FAILURE ) && ( backoffAlgStatus == BackoffAlgorithmSuccess ) );
+    } while( ( returnStatus == EXIT_FAILURE ) && ( backoffAlgStatus == BackoffAlgorithmSuccess ) && !s_mqtt_paused );
 
     return returnStatus;
 }
@@ -1037,10 +1064,10 @@ static MQTTStatus_t processLoopWithTimeout( MQTTContext_t * pMqttContext,
 
     /* Call MQTT_ProcessLoop multiple times a timeout happens, or
      * MQTT_ProcessLoop fails. */
-    while( ( ulCurrentTime < ulMqttProcessLoopTimeoutTime ) &&
+    while( !s_mqtt_paused && ( ulCurrentTime < ulMqttProcessLoopTimeoutTime ) &&
            ( eMqttStatus == MQTTSuccess || eMqttStatus == MQTTNeedMoreBytes ) )
     {
-        
+
         /* Remote drain: every mqtt_response_get_period_ms() publish the whole
          * MQTT FIFO as one message. Independent of the MQTT keep-alive, which
          * MQTT_ProcessLoop handles itself. */
@@ -1226,6 +1253,15 @@ void aws_iot_task(void *pvParameters){
 
     for( ; ; ){
 
+        /* Not idle first, then look at the request: the other way round,
+         * aws_iot_pause() could see "idle" just as this task connects. */
+        s_mqtt_idle = false;
+        if(s_mqtt_paused){
+            s_mqtt_idle = true;
+            vTaskDelay( pdMS_TO_TICKS( 200 ) );
+            continue;
+        }
+
         if(!isConnectedToWifi){
             printf("Wifi is not connected!\r\n");
             sleep( 2 );   
@@ -1272,6 +1308,9 @@ void aws_iot_task(void *pvParameters){
                     CY_LOGE(AWS_IOT_DB, "Failed to connect to MQTT broker %.*s.",
                                 MQTT_ACTIVE_ENDPOINT_LENGTH,
                                 MQTT_ACTIVE_ENDPOINT);
+                    if( s_mqtt_paused ){
+                        break;
+                    }
                     sleep( MQTT_SUBPUB_LOOP_DELAY_SECONDS );
                 }
                 else
@@ -1328,8 +1367,13 @@ void aws_iot_task(void *pvParameters){
 
                 for( ; ; ){
 
-                    status = processLoopWithTimeout( &mqttContext, MQTT_PROCESS_LOOP_TIMEOUT_MS );  
-                    
+                    status = processLoopWithTimeout( &mqttContext, MQTT_PROCESS_LOOP_TIMEOUT_MS );
+
+                    if(s_mqtt_paused){
+                        CY_LOGI(AWS_IOT_DB, "MQTT paused, closing the connection");
+                        break;
+                    }
+
                     if(status == MQTTRecvFailed){
                         sleep( MQTT_SUBPUB_LOOP_DELAY_SECONDS );
                         break;
@@ -1340,9 +1384,10 @@ void aws_iot_task(void *pvParameters){
             }
 
         }
+        is_connected_to_server = false;
         xTlsDisconnect ( &xNetworkContext );
     }
-    
+
 	// vTaskDelay(1000 / portTICK_PERIOD_MS);
 	// xTaskCreate(aws_iot_task, "aws_iot_task", UDP_SERVER_TASK_STACK_DEPTH, (void*)AF_INET, 5, NULL);
 
