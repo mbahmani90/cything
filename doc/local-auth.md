@@ -159,7 +159,10 @@ ENC:<b64 nonce12>,<b64 AES-256-GCM(key, nonce12, line) ‖ tag16>
   per direction; the receiver rejects a counter ≤ the last accepted one
   (replay) or the wrong direction (reflection) before decrypting.
 - No AAD. Tag 16 bytes appended to the ciphertext.
-- Max plaintext per frame `ENC_FRAME_PLAIN_MAX` = 768 bytes.
+- Max plaintext per frame: dev→app `ENC_FRAME_PLAIN_MAX` = 768 bytes; app→dev
+  whatever fits the link's line buffer (`TCP_RECEIVE_DATA_LENGTH` = 5120
+  bytes of frame text on TCP, so about 3.8 KB), because the OTA download URL
+  is a presigned one, usually well over 1 KB.
 - A bad frame gets a plaintext `ERR:ENC` and is dropped; the session
   survives.
 
@@ -354,7 +357,7 @@ is 1, `claim` as before. See [udp-discovery.md](udp-discovery.md).
 | `PAIRED_LIST_MAX` | paired_list.h | 16 | paired accounts |
 | `DEVICE_PW_MIN_LEN` / `MAX_LEN` | device_password.h | 8 / 64 | |
 | `cy_initial_password` | cything_device_params.h (`CYTHING_INITIAL_PASSWORD`) | `12345678` | PAKE password while none is set |
-| `ENC_FRAME_PLAIN_MAX` | enc_frame.h | 768 | longest encryptable line |
+| `ENC_FRAME_PLAIN_MAX` | enc_frame.h | 768 | longest line the device encrypts (received lines may be longer) |
 | `TCP_RESPONSE_SEND_TASK_STACK_SIZE` | task_config.h | 5120 | raised from 3072 for the frame buffers |
 
 mbedTLS: 4.x (ESP-IDF 6.0) → PSA AEAD; 3.x (ESP-IDF 5.5, Arduino) →

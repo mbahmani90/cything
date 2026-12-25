@@ -32,7 +32,8 @@
 #define ENC_FRAME_DIR_TO_DEV  0x00000001u
 #define ENC_FRAME_DIR_TO_APP  0x00000002u
 
-/* Largest plaintext line enc_frame_send() will encrypt. */
+/* Largest plaintext line enc_frame_send() will encrypt. Received lines are
+ * limited only by the link's line buffer (TCP_RECEIVE_DATA_LENGTH on TCP). */
 #define ENC_FRAME_PLAIN_MAX   768
 
 /* Call once from cything_begin(). */
