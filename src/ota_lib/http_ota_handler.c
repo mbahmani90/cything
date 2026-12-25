@@ -43,7 +43,9 @@ void ota_task(void *pvParameter){
     esp_https_ota_handle_t https_ota_handle = NULL;
     esp_err_t ret = esp_https_ota_begin(&ota_config, &https_ota_handle);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "OTA Begin failed");
+        ESP_LOGE(TAG, "OTA Begin failed: %s", esp_err_to_name(ret));
+        // A FreeRTOS task must not return: that aborts the device.
+        vTaskDelete(NULL);
         return;
     }
 

@@ -1,5 +1,7 @@
 #include "enc_frame.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -156,17 +158,21 @@ bool enc_frame_unwrap(char *line, int *len, int sock, size_t capacity){
         return false;
     }
 
-    /* Decrypt into a stack copy: in place is unsafe here (plaintext is
-     * written where the tail of the ciphertext still has to be read). */
-    uint8_t plain[ENC_FRAME_PLAIN_MAX];
-    size_t  got = 0;
-    if(plain_len > sizeof(plain)){
+    /* Decrypt into a copy: in place is unsafe here (plaintext is written
+     * where the tail of the ciphertext still has to be read). On the heap and
+     * sized to the frame, because a line can be as long as the link's buffer:
+     * the OTA download URL alone is far over ENC_FRAME_PLAIN_MAX. */
+    size_t   got = 0;
+    uint8_t *plain = malloc(plain_len + 1);
+    if(plain == NULL){
+        CY_LOGE(TCP_SERVER_DB, "enc: sock %d no memory for a %u byte line", sock, (unsigned)plain_len);
         send_plain_err(sock, "ERR:ENC");
         return false;
     }
-    int rc = aead(false, s->key, nonce, ct, ct_len, plain, sizeof(plain), &got);
+    int rc = aead(false, s->key, nonce, ct, ct_len, plain, plain_len + 1, &got);
     if(rc != 0 || got != plain_len){
         CY_LOGW(TCP_SERVER_DB, "enc: sock %d frame failed authentication", sock);
+        free(plain);
         send_plain_err(sock, "ERR:ENC");
         return false;
     }
@@ -174,6 +180,7 @@ bool enc_frame_unwrap(char *line, int *len, int sock, size_t capacity){
     s->rx_ctr = ctr;
     s->rx_encrypted = true;
     memcpy(line, plain, plain_len);
+    free(plain);
     line[plain_len]     = '\n';
     line[plain_len + 1] = 0;
     *len = (int)plain_len;
