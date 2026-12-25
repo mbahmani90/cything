@@ -222,7 +222,7 @@ unused. Replies are single lines sent on the same socket (`ACK`, `CLAIM:…`,
 |---|---|---|
 | `startupdatecomm` | `startupdateres\n` | none — handshake step |
 | `credentialcomm` | `credentialres\n` | none — handshake step |
-| `updatingcomm<https-url>` | `updating:2\n`, then `updating:<pct>\n` as it downloads, then `updatedres\n` | URL copied into `firmwareUrl`; [`ota_task`](../src/ota_lib/http_ota_handler.c:6) spawned (8192-byte stack). It streams progress back on the **same socket**, then reboots. |
+| `updatingcomm<https-url>` | `updating:2\n`, then `updating:<pct>\n` as it downloads, then `updatedres\n` | URL copied into `firmwareUrl`; [`ota_task`](../src/ota_lib/http_ota_handler.c:6) spawned (8192-byte stack). It closes the MQTT connection (`aws_iot_pause()`: there is no RAM for two TLS sessions), downloads the image in 8 KB ranges, streams progress back on the **same socket**, then reboots. On a failure it sends `updatingfailed\n`, reconnects MQTT and keeps running the firmware it has. |
 
 Command/response strings come from the `updateFirmwareSteps[]` table in
 [tcp_server/tcp_command.c](../src/tcp_server/tcp_command.c).

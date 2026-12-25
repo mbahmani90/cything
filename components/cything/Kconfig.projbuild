@@ -23,6 +23,14 @@ menu "Example Configuration"
 
 endmenu
 
+# No prompt: ota_task needs ranged downloads to fit in RAM
+# (OTA_HTTP_RANGE_SIZE, src/ota_lib/http_ota_handler.c), so every project
+# that uses the library gets them without touching its sdkconfig.
+config CYTHING_OTA_RANGED_DOWNLOAD
+    bool
+    default y
+    select ESP_HTTPS_OTA_ENABLE_PARTIAL_DOWNLOAD
+
 menu "coreMQTT"
 
     config MQTT_STATE_ARRAY_MAX_COUNT

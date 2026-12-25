@@ -1,6 +1,8 @@
 #pragma once
 
 #include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -158,6 +160,14 @@ extern MQTTPubAckInfo_t pIncomingPublishRecords[ INCOMING_PUBLISH_RECORD_LEN ];
 extern StaticSemaphore_t xTlsContextSemaphoreBuffer;
 
 void aws_iot_task(void *pvParameters);
+
+/* Close the MQTT connection and keep it closed until aws_iot_resume(), to
+ * free the RAM of its TLS session (an OTA download needs it for its own).
+ * Waits up to `timeout_ms` for the connection to be closed; false if it
+ * still isn't (the request stays: call aws_iot_resume() either way). Not
+ * from aws_iot_task itself. */
+bool aws_iot_pause(uint32_t timeout_ms);
+void aws_iot_resume(void);
 void command_buffer_handler();
 int establishMqttSession( MQTTContext_t * pMqttContext,
                                  bool createCleanSession,
